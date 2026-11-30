@@ -260,17 +260,24 @@ class Client
     )
     {
         $conn = '';
+        $enable_crypto = false;
         if (!strpos($host, '://')) {
             switch (strval($secure)) {
             case 'ssl':
-            case 'sslv2':
-            case 'sslv3':
-                $conn = $secure . '://';
-                $this->_secure = true;
+            case 'tlsv1':
+                /* TLS is started on a TCP connection instead of connecting
+                 * with ssl:// or tls://, so that the retries below don't
+                 * repeat a failed TLS handshake. */
+                $conn = 'tcp://';
+                $enable_crypto = true;
                 break;
 
-            case 'tlsv1':
-                $conn = 'tls://';
+            case 'sslv2':
+            case 'sslv3':
+                /* These keep their transports: where PHP lacks SSLv2/SSLv3,
+                 * the transports fail, whereas their crypto methods on
+                 * tcp:// would negotiate TLS. */
+                $conn = $secure . '://';
                 $this->_secure = true;
                 break;
 
@@ -312,6 +319,17 @@ class Client
             throw $e;
         }
 
+        if ($enable_crypto) {
+            /* Same as ssl:// and tls://: the crypto_method context option
+             * plus the client bit 1 (no PHP constant), else TLS 1.0 to
+             * 1.3. */
+            $this->_enableCrypto(
+                isset($context['ssl']['crypto_method'])
+                    ? intval($context['ssl']['crypto_method']) | 1
+                    : STREAM_CRYPTO_METHOD_TLS_CLIENT
+            );
+        }
+
         stream_set_timeout($this->_stream, $timeout);
 
         if (function_exists('stream_set_read_buffer')) {
@@ -320,6 +338,50 @@ class Client
         stream_set_write_buffer($this->_stream, 0);
 
         $this->_connected = true;
+    }
+
+    /**
+     * Starts TLS on the connected stream. Closes the stream if that fails.
+     *
+     * @param integer $crypto_method  Bitmask of STREAM_CRYPTO_METHOD_*_CLIENT
+     *                                flags.
+     *
+     * @throws \Horde\Socket\Client\Exception
+     */
+    protected function _enableCrypto($crypto_method)
+    {
+        /* PHP reports why the handshake failed only as warnings. */
+        $warnings = array();
+        $previous = set_error_handler(
+            static function ($errno, $errstr, ...$rest) use (&$warnings, &$previous) {
+                $warnings[] = $errstr;
+                return $previous
+                    ? $previous($errno, $errstr, ...$rest)
+                    : false;
+            }
+        );
+        try {
+            $result = @stream_socket_enable_crypto(
+                $this->_stream, true, $crypto_method
+            );
+        } finally {
+            restore_error_handler();
+        }
+
+        if ($result !== true) {
+            fclose($this->_stream);
+            $this->_stream = null;
+
+            $e = new Client\Exception(
+                'Error connecting to server.'
+            );
+            $e->details = $warnings
+                ? implode("\n", $warnings)
+                : 'TLS handshake failed.';
+            throw $e;
+        }
+
+        $this->_secure = true;
     }
 
     /**

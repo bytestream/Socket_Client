@@ -285,14 +285,26 @@ class Client
             $conn .= ':' . $port;
         }
 
-        $this->_stream = @stream_socket_client(
-            $conn,
-            $error_number,
-            $error_string,
-            $timeout,
-            STREAM_CLIENT_CONNECT,
-            stream_context_create($context)
-        );
+        /* PHP reports a timed out TLS handshake only as a warning. */
+        $timed_out = false;
+        $previous = set_error_handler(static function (...$error) use (&$timed_out, &$previous) {
+            if (strpos($error[1], 'Handshake timed out') !== false) {
+                $timed_out = true;
+            }
+            return $previous ? $previous(...$error) : false;
+        });
+        try {
+            $this->_stream = @stream_socket_client(
+                $conn,
+                $error_number,
+                $error_string,
+                $timeout,
+                STREAM_CLIENT_CONNECT,
+                stream_context_create($context)
+            );
+        } finally {
+            restore_error_handler();
+        }
 
         if ($this->_stream === false) {
             /* From stream_socket_client() page: a function return of false,
@@ -301,7 +313,7 @@ class Client
              * (and even the same user account) as sucessful connections, so
              * these are likely transient issues. Retry up to 3 times in these
              * instances. */
-            if (!$error_number && ($retries < 3)) {
+            if (!$error_number && !$timed_out && ($retries < 3)) {
                 return $this->_connect($host, $port, $timeout, $secure, $context, ++$retries);
             }
 

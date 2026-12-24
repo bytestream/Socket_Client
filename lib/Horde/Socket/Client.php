@@ -237,7 +237,7 @@ class Client
     public function write($data)
     {
         $this->_checkStream();
-        if (!@fwrite($this->_stream, $data)) {
+        if (strlen($data) && !@fwrite($this->_stream, $data)) {
             $meta_data = $this->getStatus();
             if (!empty($meta_data['timed_out'])) {
                 throw new Client\Exception('Timed out writing data to socket');
